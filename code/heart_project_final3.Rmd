@@ -1,0 +1,222 @@
+---
+title: "A Decision Tree That Predicts Heart Disease (and Explains Itself)"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE
+)
+```
+
+## 1) Dataset choice (with link) + why this matters (10 marks)
+
+Heart disease is one of those topics that feels both *huge* (a major global health burden) and *personal* (it affects families, routines, and quality of life). I like this dataset because it’s grounded in real clinical measurements (blood pressure, cholesterol, ECG results, exercise response), so the model’s “logic” can be discussed in plain language—not just math.
+
+For this task, I use the **Heart Disease dataset** from the **UCI Machine Learning Repository**, focusing on the commonly used **Cleveland** subset. UCI notes that the target (“goal”) is heart disease presence, where values 1–4 indicate presence and 0 indicates absence.
+
+- **UCI dataset page:** https://archive.ics.uci.edu/dataset/45/heart+disease  
+- **Direct Cleveland processed file (used in code):** https://archive.ics.uci.edu/ml/machine-learning-databases/heart-disease/processed.cleveland.data  
+- **Citation (APA from UCI):** Janosi, A., Steinbrunn, W., Pfisterer, M., & Detrano, R. (1989). *Heart Disease* [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C52P4X
+
+---
+
+## 2) Describe the dataset (predictors, target, sample size, etc.) (5 marks)
+
+```{r load-packages}
+library(rpart)
+library(rpart.plot) # for plotting + rules helper
+```
+
+```{r load-data}
+url <- "https://archive.ics.uci.edu/ml/machine-learning-databases/heart-disease/processed.cleveland.data"
+
+heart_raw <- read.table(
+  url,
+  sep = ",",
+  header = FALSE,
+  na.strings = "?"
+)
+
+colnames(heart_raw) <- c(
+  "age", "sex", "cp", "trestbps", "chol", "fbs", "restecg",
+  "thalach", "exang", "oldpeak", "slope", "ca", "thal", "num"
+)
+
+# Binary target: 0 = no disease, 1-4 = disease
+heart_raw$target <- factor(ifelse(heart_raw$num == 0, "no_disease", "disease"))
+
+heart <- heart_raw[, c(
+  "age","sex","cp","trestbps","chol","fbs","restecg",
+  "thalach","exang","oldpeak","slope","ca","thal","target"
+)]
+
+heart <- na.omit(heart)
+```
+
+```{r dataset-summary}
+cat("Rows (after removing missing values):", nrow(heart), "\n")
+cat("Columns:", ncol(heart), "\n\n")
+
+cat("Target distribution:\n")
+print(prop.table(table(heart$target)))
+
+cat("\nPredictors used:\n")
+print(names(heart)[names(heart) != "target"])
+```
+
+---
+
+## 3) Split data (70/30), fit a decision tree with `rpart`, and visualise it (5 marks)
+
+```{r split-train-test}
+set.seed(42)
+
+n <- nrow(heart)
+train_idx <- sample(seq_len(n), size = floor(0.7 * n))
+
+train <- heart[train_idx, ]
+test  <- heart[-train_idx, ]
+```
+
+```{r fit-tree}
+dt <- rpart(
+  target ~ .,
+  data = train,
+  method = "class",
+  control = rpart.control(cp = 0.01, minsplit = 20)
+)
+
+best_cp <- dt$cptable[which.min(dt$cptable[, "xerror"]), "CP"]
+dt_pruned <- prune(dt, cp = best_cp)
+
+best_cp
+```
+
+```{r visualise-tree, fig.height=6, fig.width=10}
+rpart.plot(
+  dt_pruned,
+  type = 2,
+  extra = 104,
+  fallen.leaves = TRUE,
+  main = "Decision Tree for Heart Disease (Pruned)"
+)
+```
+
+---
+
+## 4) Interpret key splits + explain a leaf node + show a new prediction (10 marks)
+
+### Key splits (what the tree is “looking at”)
+
+A decision tree predicts by repeatedly asking simple questions like:
+
+- “Is the number of major vessels (`ca`) above/below a threshold?”
+- “Is the exercise-induced ST depression (`oldpeak`) high?”
+- “What does the thalassemia test (`thal`) indicate?”
+
+To see the exact learned rules used by the tree:
+
+```{r show-rules}
+dt_pruned
+```
+
+### All numbers inside one leaf node (a concrete example)
+
+```{r leaf-node-details}
+frame <- dt_pruned$frame
+leaf_rows <- frame$var == "<leaf>"
+leaf_ids <- as.integer(row.names(frame)[leaf_rows])
+
+# Choose a leaf with the most cases (often easiest to interpret)
+chosen_leaf_id <- leaf_ids[which.max(frame$n[leaf_rows])]
+chosen_leaf <- frame[as.character(chosen_leaf_id), ]
+
+cat("Chosen leaf node id:", chosen_leaf_id, "\n\n")
+chosen_leaf
+```
+
+```{r class-map}
+levels(train$target)
+```
+
+**How to read this leaf:**
+- **n**: how many training patients ended up here  
+- **yval**: the predicted class for this leaf (majority class)  
+- **yprob**: probability breakdown across classes  
+- **dev**: how mixed the node still is (lower = purer)
+
+### Illustrate how the tree works with a new prediction
+
+```{r new-prediction}
+one_patient <- test[1, , drop = FALSE]
+
+prob <- predict(dt_pruned, newdata = one_patient, type = "prob")
+pred <- predict(dt_pruned, newdata = one_patient, type = "class")
+
+one_patient
+prob
+pred
+```
+
+#### Show the exact decision path (robust approach)
+
+Some R setups mask `path.rpart()` or have method differences. The most reliable way is:
+1) get the terminal node (`type = "where"`)
+2) call `rpart::path.rpart()` with `nodes = ...` (fully qualified)
+
+```{r decision-path}
+node_id <- as.numeric(predict(dt_pruned, newdata = one_patient, type = "where"))
+cat("Terminal node for this patient:", node_id, "\n\n")
+
+rpart::path.rpart(dt_pruned, nodes = node_id, print.it = TRUE)
+```
+
+If your environment still has issues with `path.rpart()`, this alternative always works and prints all terminal rules (you can then match the node id):
+
+```{r decision-path-alternative}
+rules <- rpart.rules(dt_pruned, roundint = FALSE)
+cat("All terminal-node rules:\n\n")
+print(rules)
+```
+
+---
+
+## 5) Evaluate performance (confusion matrix, accuracy, precision, recall) (10 marks)
+
+```{r evaluation}
+test_pred <- predict(dt_pruned, newdata = test, type = "class")
+
+cm <- table(
+  Actual = test$target,
+  Predicted = test_pred
+)
+cm
+```
+
+```{r metrics}
+tp <- cm["disease", "disease"]
+tn <- cm["no_disease", "no_disease"]
+fp <- cm["no_disease", "disease"]
+fn <- cm["disease", "no_disease"]
+
+accuracy  <- (tp + tn) / sum(cm)
+precision <- tp / (tp + fp)
+recall    <- tp / (tp + fn)
+
+cat("Accuracy :", round(accuracy, 3), "\n")
+cat("Precision:", round(precision, 3), "\n")
+cat("Recall   :", round(recall, 3), "\n")
+```
+
+---
+
+## 6) Blog-style conclusion (keep concise—max ~two pages) (10 marks)
+
+A decision tree is a strong starter model for health classification because it is **interpretable**. Using the UCI Cleveland heart disease data, the tree learned a small set of rules that separate many cases using clinically meaningful indicators (e.g., vessel count `ca`, exercise response, and test results like `thal`).
+
+Even when it makes mistakes, it doesn’t hide its logic—you can inspect the node rules and see what led to a prediction. That transparency is valuable when communicating findings to a general audience.
+
+**If extended further**, I would handle missing values using imputation, compare against logistic regression and random forests, and tune the model to prioritise recall if the goal is screening.
